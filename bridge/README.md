@@ -1,8 +1,12 @@
 # stdio bridge
 
-`tuya-mcp-stdio.mjs` lets a **stdio-only** MCP client (NanoClaw's agent containers,
-for example) use the remote `tuya-mcp` server. It connects to the server over MCP
-Streamable HTTP and relays tools and resources over stdio.
+`tuya-mcp-stdio.mjs` lets a **stdio-only** MCP client use the remote `tuya-mcp`
+server. It connects to the server over MCP Streamable HTTP and relays tools and
+resources over stdio.
+
+If your client supports remote HTTP MCP servers directly (recent NanoClaw builds,
+Claude Code, OpenCode, OpenClaw), you do not need this bridge — point the client at
+the URL with the bearer header. See `docs/AGENT-SETUP.md`.
 
 ```text
 [ stdio-only MCP client ] --stdio--> [ tuya-mcp-stdio.mjs ] --HTTP + bearer--> [ tuya-mcp ]

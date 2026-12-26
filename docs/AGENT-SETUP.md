@@ -71,10 +71,30 @@ Config (`mcp.servers`, JSON5) — keeps the secret in an environment variable:
 
 Verify with `openclaw mcp doctor tuya --probe`.
 
-## NanoClaw (and any stdio-only MCP client)
+## NanoClaw
 
-NanoClaw's MCP server config is stdio (`command`, `args`, `env`). Use the bundled
-bridge, which connects to the HTTP server and relays tools and resources over stdio:
+Newer NanoClaw builds accept a remote MCP server directly — the container config's
+`McpServerConfig` has a `{ "type": "http", "url", "headers" }` form (the `ncl` CLI
+writes it with `ncl groups config add-mcp-server --id <group-id> --name tuya --type http
+--url <url> --headers '{...}'`). Add this to the group's MCP servers:
+
+```json
+{
+  "type": "http",
+  "url": "http://192.168.x.x:8090/mcp",
+  "headers": { "Authorization": "Bearer <TUYA_MCP_TOKEN>" }
+}
+```
+
+Then `ncl groups restart --id <group-id>` — the group's agent gets the
+`mcp__tuya__*` tools on its next run. A container reaches a host-networked server on
+the host's LAN IP (or `host.docker.internal` when that resolves to the host).
+
+### stdio-only clients (older NanoClaw builds) — the bridge
+
+If your NanoClaw build's `McpServerConfig` has only `command`/`args`/`env`, use the
+bundled bridge, which connects to the HTTP server and relays tools and resources over
+stdio:
 
 1. Copy `bridge/tuya-mcp-stdio.mjs` into the agent group's scripts folder, e.g.
    `groups/<group>/scripts/tuya-mcp-stdio.mjs` (the group folder is mounted in the
@@ -106,12 +126,11 @@ script (or in the working directory).
 Docker setup resolves it to a different address, use the host LAN IP instead — the
 default `ALLOWED_HOSTS` also accepts `LAN_IP:8090`.
 
-**A note on the token in NanoClaw.** `env` values in the container config are
-readable by the agent process. If you would rather no agent ever hold the token, run a
-small host-side reverse proxy that injects `Authorization` and point
-`TUYA_MCP_URL` at it — the same pattern as the lightbar proxy. The server token is
-one unit of access to LAN Tuya devices; rotate it by changing `TUYA_MCP_TOKEN` and
-restarting.
+**A note on the token in NanoClaw.** The bearer token sits in the group's MCP server
+config (headers/env), readable by the agent process. If you would rather no agent ever
+hold the token, run a small host-side reverse proxy that injects `Authorization` and
+point the URL at it. The token is one unit of access to LAN Tuya devices; rotate it by
+changing `TUYA_MCP_TOKEN` and restarting.
 
 ## Any agent / MCPorter
 
