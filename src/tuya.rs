@@ -286,13 +286,32 @@ fn device_info(i: rustuya::tokio::DeviceInfo) -> DiscoveredDevice {
 impl TuyaBackend for RealBackend {
     fn scan(&self, timeout: Duration) -> BoxFuture<'_, Result<Vec<DiscoveredDevice>>> {
         Box::pin(async move {
-            let mut found: Vec<DiscoveredDevice> = self
+            // `scan(window)` yields only *new or changed* announcements — a
+            // device that keeps announcing the same details is deduped, so on a
+            // long-running server that call returns nothing. Merge in every
+            // device the discovery cache saw recently (announcements refresh
+            // `last_seen` each time) so a scan always reports the LAN as it is.
+            let fresh_window = timeout.max(Duration::from_secs(15));
+            let mut by_id: HashMap<String, DiscoveredDevice> = self
                 .discovery
                 .scan(timeout)
                 .await
                 .into_iter()
                 .map(device_info)
+                .map(|d| (d.id.clone(), d))
                 .collect();
+            for info in self.discovery.known() {
+                let fresh = self
+                    .discovery
+                    .last_seen(&info.id)
+                    .is_some_and(|seen| seen <= fresh_window);
+                if fresh {
+                    by_id
+                        .entry(info.id.clone())
+                        .or_insert_with(|| device_info(info));
+                }
+            }
+            let mut found: Vec<DiscoveredDevice> = by_id.into_values().collect();
             // Deterministic order: by IPv4 numeric value, then id.
             found.sort_by_key(|d| {
                 (
