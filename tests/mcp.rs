@@ -160,6 +160,21 @@ impl TuyaBackend for FakeBackend {
         })
     }
 
+    fn fire_dps<'a>(
+        &'a self,
+        dev: &'a tuya_mcp::store::Device,
+        dps: Map<String, Value>,
+        _ack_wait: Duration,
+    ) -> BoxFuture<'a, anyhow::Result<bool>> {
+        Box::pin(async move {
+            if let Some(e) = self.fail.lock().unwrap().clone() {
+                return Err(anyhow::anyhow!(e));
+            }
+            self.sent.lock().unwrap().push((dev.id.clone(), dps));
+            Ok(true)
+        })
+    }
+
     fn link_status(&self, id: &str) -> LinkStatus {
         LinkStatus {
             connected: self.states.lock().unwrap().contains_key(id),
@@ -591,8 +606,8 @@ async fn set_light_white_colour_and_power() {
 }
 
 #[tokio::test]
-async fn set_light_refuses_features_the_device_lacks() {
-    let (server, _fake, _db, path) = server();
+async fn set_light_unconfirmed_names_the_missing_dp() {
+    let (server, fake, _db, path) = server();
     // The lightbar layout has no brightness (22) or colour temp (23) DP.
     call(
         &server,
@@ -600,15 +615,22 @@ async fn set_light_refuses_features_the_device_lacks() {
         json!({"id": LIGHTBAR_ID, "local_key": KEY, "ip": "192.168.1.52", "name": "Lightbar"}),
     )
     .await;
+    // A device that does not echo the write back.
+    *fake.confirm.lock().unwrap() = false;
     let out = call(
         &server,
         "set_light",
         json!({"device": "Lightbar", "brightness": 50}),
     )
     .await;
-    assert!(is_err(&out));
-    assert!(out["error"].as_str().unwrap().contains("no DP 22"));
-    // Colour still works on the lightbar.
+    assert_eq!(out["confirmed"], json!(false));
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains("DP 22"), "{note}");
+    assert!(note.contains("may not support"), "{note}");
+    assert!(note.contains("re-check with get_state"), "{note}");
+
+    // Colour works on the lightbar (DP 21 + 24).
+    *fake.confirm.lock().unwrap() = true;
     let out = call(
         &server,
         "set_light",
@@ -616,6 +638,7 @@ async fn set_light_refuses_features_the_device_lacks() {
     )
     .await;
     assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["mode"], json!("colour"));
     let _ = std::fs::remove_file(path);
 }
 
@@ -842,5 +865,148 @@ async fn ip_must_be_a_routable_address() {
     )
     .await;
     assert!(out.get("error").is_none(), "{out}");
+    let _ = std::fs::remove_file(path);
+}
+
+// ---- lightbar (DP 61 per-segment) ----
+
+async fn add_lightbar(server: &TuyaServer, kind: &str) -> Value {
+    call(
+        server,
+        "add_device",
+        json!({"id": LIGHTBAR_ID, "local_key": KEY, "ip": "192.168.1.52", "name": "Lightbar", "kind": kind}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn set_lightbar_sends_mode_then_segment_payloads() {
+    let (server, fake, _db, path) = server();
+    let out = add_lightbar(&server, "lightbar").await;
+    assert_eq!(out["device"]["kind"], json!("lightbar"));
+    assert!(out.get("error").is_none(), "{out}");
+    fake.sent.lock().unwrap().clear();
+
+    let out = call(
+        &server,
+        "set_lightbar",
+        json!({"device": "Lightbar", "segments": [
+            {"index": 5, "hue": 120, "saturation": 100, "value": 100},
+            {"index": 20, "on": false}
+        ]}),
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["sent"], json!(2));
+    assert_eq!(out["acked"], json!(2));
+
+    let sent = fake.sent_calls();
+    // 3 writes: mode colour, then one DP 61 per segment (DP 61 cannot be batched).
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[0].1["21"], json!("colour"));
+    assert_eq!(sent[1].1.len(), 1);
+    assert_eq!(sent[1].1["61"], json!("AAEAFAEAeAPoA+iBBQ==")); // seg 5, h120, s/v 100%, on
+    assert_eq!(sent[2].1["61"], json!("AAEAFAIAAAAAAACBFA==")); // seg 20, off
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn set_lightbar_requires_lightbar_kind() {
+    let (server, fake, _db, path) = server();
+    // Plain light (no kind pinned) cannot use set_lightbar.
+    call(
+        &server,
+        "add_device",
+        json!({"id": LIGHT_ID, "local_key": KEY, "ip": "192.168.1.50", "name": "Desk"}),
+    )
+    .await;
+    let out = call(
+        &server,
+        "set_lightbar",
+        json!({"device": "Desk", "segments": [{"index": 1, "hue": 0}]}),
+    )
+    .await;
+    assert!(is_err(&out));
+    assert!(out["error"].as_str().unwrap().contains("not a lightbar"));
+    assert!(out["error"].as_str().unwrap().contains("update_device"));
+    // Pinning the kind makes it work (the fake accepts any DP sequence).
+    let up = call(
+        &server,
+        "update_device",
+        json!({"device": "Desk", "kind": "lightbar"}),
+    )
+    .await;
+    assert_eq!(up["device"]["kind"], json!("lightbar"));
+    fake.sent.lock().unwrap().clear();
+    let out = call(
+        &server,
+        "set_lightbar",
+        json!({"device": "Desk", "segments": [{"index": 1, "hue": 0}]}),
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn set_lightbar_validates_segments() {
+    let (server, _fake, _db, path) = server();
+    add_lightbar(&server, "lightbar").await;
+    let bad = [
+        json!({"device": "Lightbar"}),
+        json!({"device": "Lightbar", "segments": []}),
+        json!({"device": "Lightbar", "segments": [{"index": 0}]}),
+        json!({"device": "Lightbar", "segments": [{"index": 21}]}),
+        json!({"device": "Lightbar", "segments": [{"index": 1, "hue": 361}]}),
+        json!({"device": "Lightbar", "segments": [{"index": 1, "saturation": 101}]}),
+        json!({"device": "Lightbar", "segments": [{"index": 1, "value": 101}]}),
+        json!({"device": "Lightbar", "segments": [{"index": 1}, {"index": 1}]}),
+        json!({"device": "Lightbar", "segments": ["nope"]}),
+        json!({"device": "Lightbar", "segments": [{"index": 1, "on": "yes"}]}),
+    ];
+    for args in bad {
+        let out = call(&server, "set_lightbar", args.clone()).await;
+        assert!(is_err(&out), "should reject {args}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn lightbar_kind_works_with_light_and_power_helpers() {
+    let (server, fake, _db, path) = server();
+    add_lightbar(&server, "lightbar").await;
+    fake.sent.lock().unwrap().clear();
+
+    let out = call(
+        &server,
+        "set_power",
+        json!({"device": "Lightbar", "on": true}),
+    )
+    .await;
+    assert_eq!(out["dp"], json!("20"));
+    let out = call(
+        &server,
+        "set_light",
+        json!({"device": "Lightbar", "hue": 231}),
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["mode"], json!("colour"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn scan_suggests_lightbar_kind_from_product_key() {
+    let (server, fake, _db, path) = server();
+    fake.discovered.lock().unwrap().push(DiscoveredDevice {
+        id: LIGHTBAR_ID.into(),
+        ip: "192.168.1.52".into(),
+        version: Some("3.5".into()),
+        product_key: Some("keyj3w8cmutjmwk5".into()),
+    });
+    let out = call(&server, "scan_network", json!({"timeout_s": 1})).await;
+    let dev = &out["devices"][0];
+    assert_eq!(dev["suggested_kind"], json!("lightbar"));
+    assert_eq!(dev["configured"], json!(false));
     let _ = std::fs::remove_file(path);
 }

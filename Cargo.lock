@@ -1640,10 +1640,11 @@ dependencies = [
 
 [[package]]
 name = "tuya-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "chrono",
  "clap",
  "http",

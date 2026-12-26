@@ -94,6 +94,17 @@ pub trait TuyaBackend: Send + Sync {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<SetOutcome>>;
 
+    /// Fire DPs without waiting for the device to echo them: send, then wait up
+    /// to `ack_wait` for any reply frame (an ack or a status push). Used for a
+    /// sequence of writes to the same DP, where an echo is never expected —
+    /// returns whether the device answered.
+    fn fire_dps<'a>(
+        &'a self,
+        dev: &'a DeviceConfig,
+        dps: Map<String, Value>,
+        ack_wait: Duration,
+    ) -> BoxFuture<'a, Result<bool>>;
+
     /// Current link state for a configured device.
     fn link_status(&self, id: &str) -> LinkStatus;
 
@@ -502,6 +513,48 @@ impl TuyaBackend for RealBackend {
                 confirmed,
                 state: Some(state),
             })
+        })
+    }
+
+    fn fire_dps<'a>(
+        &'a self,
+        dev: &'a DeviceConfig,
+        dps: Map<String, Value>,
+        ack_wait: Duration,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            self.ensure(dev).await?;
+            let handle = self.handle(&dev.id)?;
+            // A Tuya device may drop a LAN link when another client connects;
+            // rustuya reconnects in the background, so give it a few seconds
+            // before giving up on this write.
+            if let Err(reason) = wait_ready(&handle, ack_wait.max(Duration::from_secs(3))).await {
+                return Err(anyhow!("device {} is not connected: {reason}", dev.name));
+            }
+            let mut listener = handle.listener();
+            handle
+                .set_dps(Value::Object(dps))
+                .await
+                .context("queue DP update")?;
+            let deadline = Instant::now() + ack_wait;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(false);
+                }
+                match tokio::time::timeout(remaining, listener.recv()).await {
+                    Ok(Some(Event::Frame(msg))) => {
+                        if let Some(d) = dps_from_message(&msg)
+                            && !d.is_empty()
+                        {
+                            merge_into(&self.states, &dev.id, d);
+                            return Ok(true);
+                        }
+                    }
+                    Ok(Some(Event::Lagged(_))) => continue,
+                    Ok(_) | Err(_) => return Ok(false),
+                }
+            }
         })
     }
 

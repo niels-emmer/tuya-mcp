@@ -3,6 +3,29 @@
 Architecture and design decisions, newest first. Format: `## YYYY-MM-DD — <decision>`
 with **Context / Decision / Consequences**.
 
+## 2026-12-26 — Light bar segments behind `kind: lightbar`; soft capability guard
+
+**Context.** The Battletron light bar's whole-bar light layout (DP 20/21/24) works
+through the generic light helpers, but its 20 addressable segments need a
+product-specific DP 61 payload. On real hardware, `set_light` also proved that a
+hard capability guard based on a status snapshot was wrong: the bar reports DP 24 only
+once a colour is set, so the guard refused valid writes.
+
+**Decision.** Add `kind: lightbar` and a `set_lightbar(device, segments=[…])` tool
+built on `dp::lightbar_segment_payload` (13-byte payload → base64, hue in degrees,
+S/V 0–1000, seg 1–20; an off segment carries zeros). The tool switches DP 21 to
+`colour` first, then fires one DP 61 write per segment (`TuyaBackend::fire_dps`,
+waiting up to 400 ms for a device reply per write) because DP 61 cannot be batched.
+`scan_network` adds `suggested_kind: "lightbar"` for product key
+`keyj3w8cmutjmwk5`; otherwise the operator pins it with `update_device`. Remove the
+hard capability guard from `set_light`: an unconfirmed write now returns a note naming
+the DPs the device did not report back and whether it ever reported them.
+
+**Consequences.** Segment painting is first-class for the bar; the bar gives no
+readback, so results report `acked` counts, not state. Other light helpers keep working
+on `kind: lightbar` (DP 20/21/24). A wrong guess about a missing feature shows up as
+`confirmed: false` + note instead of a false refusal. New dependency: `base64`.
+
 ## 2026-12-26 — Rust + rmcp + rustuya; no Python, no cloud
 
 **Context.** The existing Tuya work in this portfolio (`lightbar`,

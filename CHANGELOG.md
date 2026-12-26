@@ -4,6 +4,20 @@ All notable changes to this project are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-26
+
+### Added
+
+- **`set_lightbar(device, segments=[…])`** — per-segment control for the Battletron Gaming Light Bar: paints 1–20 segments via DP 61 (base64 13-byte payload built server-side, HSV in, an `off` segment carries zeros), switching the bar to `colour` mode first. Returns `sent` and `acked` (the bar gives no segment readback).
+- **`kind: lightbar`** — applies to the light helpers too (DP 20/21/24); `scan_network` reports `suggested_kind: "lightbar"` for product key `keyj3w8cmutjmwk5`.
+- `get_state` decodes a reported DP 61 into `segment: {index, on, hue, saturation_pct, value_pct}`.
+- `TuyaBackend::fire_dps` — a paced write that waits for a device reply without expecting a value echo.
+- Dependency: `base64`.
+
+### Changed
+
+- `set_light` no longer hard-refuses a feature missing from a status snapshot (a light reports DP 24 only once a colour is set, so the guard rejected valid writes on the light bar). An unconfirmed write is reported with a note naming the DPs the device did not report back.
+
 ## [0.1.0] — 2026-12-26
 
 First release.

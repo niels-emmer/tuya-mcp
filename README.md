@@ -14,8 +14,8 @@
 - **MCP over Streamable HTTP** at `/mcp`, single port (default `8090`).
 - **LAN discovery** — UDP probe on 6666/6667/7000, including the encrypted v3.5 probe; returns device id, IP, protocol version and product key.
 - **Local control only** — TCP 6668 straight to the devices, protocols v3.1–v3.5. The server makes no Tuya cloud calls; the cloud only ever appears in your one-time key export.
-- **13 tools** — `scan_network`, `list_devices`, `add_device`, `update_device`, `remove_device`, `get_state`, `set_dp`, `set_dps`, `set_power`, `set_light`, `set_cover`, `diagnose_device`, `help`.
-- **Friendly on top of raw** — typed helpers for the common Tuya light / switch / cover layouts, `set_dp(s)` for everything else.
+- **14 tools** — `scan_network`, `list_devices`, `add_device`, `update_device`, `remove_device`, `get_state`, `set_dp`, `set_dps`, `set_power`, `set_light`, `set_lightbar`, `set_cover`, `diagnose_device`, `help`.
+- **Friendly on top of raw** — typed helpers for the common Tuya light / switch / cover layouts and per-segment painting (DP 61) for the Battletron light bar, `set_dp(s)` for everything else.
 - **Agent onboarding** — a `tuya://guide` MCP resource, an installable skill (`skills/tuya-mcp/SKILL.md`), and a stdio bridge (`bridge/tuya-mcp-stdio.mjs`) for stdio-only clients.
 - **Secure by default** — bearer token required, binds one address (LAN interface by default), Host-header allow-list, per-IP auth-failure rate limit, 1 MiB request limit, non-root container.
 - **Audit log** — every tool call and resource read appends one compact row (action, device, DP ids, outcome). Local keys never appear in it.
@@ -118,13 +118,14 @@ All configuration is environment variables (`.env` is read by Docker Compose).
 |---|---|
 | `scan_network(timeout_s?)` | UDP broadcast discovery → id, ip, version, product_key, configured? |
 | `list_devices()` | Configured devices + connection state + last known decoded reading |
-| `add_device(id, local_key, name?, ip?, version?, kind?)` | Store a device and try to reach it (returns `reachable` + first state) |
+| `add_device(id, local_key, name?, ip?, version?, kind?)` | Store a device and try to reach it (returns `reachable` + first state). `kind`: `auto`, `light`, `lightbar`, `switch`, `cover`, `sensor`, `raw` |
 | `update_device(device, name?, ip?, version?, kind?, local_key?)` | Change config; ip/version/key reset the link |
 | `remove_device(device)` | Delete the device and drop its link |
 | `get_state(device)` | Fresh DP map + decoded reading |
 | `set_dp(device, dp, value)` / `set_dps(device, {dp: value})` | Raw DP write (1–32 DPs) |
 | `set_power(device, on, channel?)` | Light DP 20 / switch channel DP 1–6 |
 | `set_light(device, on?, brightness?, color_temp?, hue?, saturation?)` | White brightness 0–100, colour temp 0–100 (warm→cool), or HSV; handles the white/colour mode switch |
+| `set_lightbar(device, segments=[{index, hue?, saturation?, value?, on?}])` | Battletron light bar (kind `lightbar`): paint segments 1–20 via DP 61 — switches to colour mode first, one write per segment; the bar gives no readback |
 | `set_cover(device, action, position?)` | `open` / `close` / `stop` / `position` 0–100 |
 | `diagnose_device(device)` | Link state, last error, discovery sighting, hints |
 | `help()` | The guide (same text as the `tuya://guide` resource) |
@@ -136,10 +137,11 @@ All configuration is environment variables (`.env` is read by Docker Compose).
 | Light | 20 on/off · 21 mode (`white`/`colour`/`scene`) · 22 brightness 10–1000 · 23 colour temp 0–1000 · 24 colour `HHHHSSSSVVVV` (hue in degrees, sat/value 0–1000) |
 | Switch / socket | 1–6 = channel on/off |
 | Cover | 1 control (`open`/`close`/`stop`) · 2 position 0–100 |
+| Light bar (`lightbar`) | Light DPs 20–24 plus **61** = one base64 13-byte payload per segment (`00 01 00 14 MODE H H S S V V 81 SEG`, 20 segments, `MODE` 01 on / 02 off) |
 
-`kind: auto` infers light / switch / cover from the reported DPs; pin it with `update_device(kind=…)` when the guess is wrong.
+`kind: auto` infers light / switch / cover from the reported DPs; pin it with `update_device(kind=…)` when the guess is wrong. A Battletron light bar looks like a plain light until you pin `kind=lightbar` — `scan_network` reports `suggested_kind: "lightbar"` for its product key.
 
-`set_*` tools report `confirmed`. `true` means the device reported the value back; `false` can still have worked on a device that does not echo — re-check with `get_state`.
+`set_*` tools report `confirmed`. `true` means the device reported the value back; `false` can still have worked on a device that does not echo — re-check with `get_state`. `set_light` adds a note naming the DPs the device did not report back (a light only lists DP 24 once a colour is set, so there is no hard capability check). `set_lightbar` reports `acked` — the bar does not report segment state at all.
 
 ## CLI
 

@@ -91,16 +91,23 @@ not, and rebuilt when the configuration fingerprint (ip, version, key digest) ch
 - **State is merged** over the last state seen, because replies may carry partial
   DP maps.
 - **DP layouts vary per product.** The typed helpers (`set_power`, `set_light`,
-  `set_cover`) assume the common Tuya standard layouts and refuse features the
-  reported DPs do not include; raw `set_dp(s)` always works. Kind detection is a
-  heuristic over the reported DPs (`dp::detect`) and can be pinned with
-  `update_device(kind=…)`.
+  `set_cover`) assume the common Tuya standard layouts. A status snapshot only shows
+  the *active* DPs (a light reports DP 24 once a colour is set), so the helpers do not
+  hard-refuse: an unconfirmed write is reported with a note naming the DPs the device
+  did not report back. Raw `set_dp(s)` always works. Kind detection is a heuristic over
+  the reported DPs (`dp::detect`) and can be pinned with `update_device(kind=…)`.
+- **Light bar (DP 61).** `kind: lightbar` (suggested from product key
+  `keyj3w8cmutjmwk5`, or pinned) enables `set_lightbar`: the bar switches to `colour`
+  mode (DP 61 is ignored otherwise) and then takes one base64 13-byte payload per
+  segment (`00 01 00 14 MODE H H S S V V 81 SEG`, 20 segments). The bar does not report
+  DP 61 in status and does not echo DP 61 writes — the tool reports `acked` (device
+  replies to the writes), not a readback.
 
 ## Data model
 
 - `devices` — `id` (primary key), `name`, `local_key`, `ip` (nullable), `version`
-  (`auto` | `3.1`..`3.5`), `kind` (`auto` | `light` | `switch` | `cover` | `sensor` |
-  `raw`), `created_at`, `updated_at`.
+  (`auto` | `3.1`..`3.5`), `kind` (`auto` | `light` | `lightbar` | `switch` | `cover` |
+  `sensor` | `raw`), `created_at`, `updated_at`.
 - `audit_log` — append-only: `ts`, `actor_type` (`agent` | `admin` | `anonymous`),
   `actor`, `action`, `target` (e.g. `device:<id>`), `outcome` (`ok` | `error`),
   `detail` (e.g. `dp=20`, `fields=ip,version`). Not linked by foreign key: rows survive

@@ -128,9 +128,9 @@ pub fn canon_version(version: &str) -> StoreResult<String> {
 pub fn canon_kind(kind: &str) -> StoreResult<String> {
     let k = kind.trim().to_ascii_lowercase();
     match k.as_str() {
-        "auto" | "light" | "switch" | "cover" | "sensor" | "raw" => Ok(k),
+        "auto" | "light" | "lightbar" | "switch" | "cover" | "sensor" | "raw" => Ok(k),
         _ => Err(StoreError::Invalid(
-            "kind must be one of: auto, light, switch, cover, sensor, raw".into(),
+            "kind must be one of: auto, light, lightbar, switch, cover, sensor, raw".into(),
         )),
     }
 }

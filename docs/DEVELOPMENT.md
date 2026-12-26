@@ -33,10 +33,10 @@ SDK) for the session handshake.
 
 | File | Covers |
 |---|---|
-| `tests/mcp.rs` | The whole tool surface through `TuyaServer` + `DeviceService` + real SQLite, against a `FakeBackend` (20 tests): auth gate, scan, add (incl. discovery fill, unreachable note, duplicate), key never leaked into output/list/audit, get_state decoding, set_dp(s) validation, oversized DP rejection, ip range rejection, unconfirmed sets, set_power light/switch/channel, set_light white/colour/lacks-feature, set_cover + kind guards, update link reset, remove, diagnose, guide resource |
+| `tests/mcp.rs` | The whole tool surface through `TuyaServer` + `DeviceService` + real SQLite, against a `FakeBackend` (24 tests): auth gate, scan (+ lightbar product-key suggestion), add (incl. discovery fill, unreachable note, duplicate), key never leaked into output/list/audit, get_state decoding, set_dp(s) validation, oversized DP rejection, ip range rejection, unconfirmed sets, set_power light/switch/channel, set_light white/colour/unconfirmed-note, set_lightbar payload order + validation + kind guard, set_cover + kind guards, update link reset, remove, diagnose, guide resource |
 | `tests/store.rs` | Device store: defaults, duplicates, name resolution + ambiguity, update validation, delete |
 | `tests/http.rs` | Token comparison, `Authorization` parsing, rate limiter (incl. map bound) |
-| `src/**` unit tests | DP encoding/scaling/detection/decoding, `devices.json` import parsing, frame payload parsing, store canonicalization |
+| `src/**` unit tests | DP encoding/scaling/detection/decoding, lightbar DP 61 payload/parse, `devices.json` import parsing, frame payload parsing, store canonicalization |
 
 No mocks for the store: every test opens a real SQLite file in the temp directory.
 The transport is the one seam — `TuyaBackend` has a fake in tests and the `rustuya`

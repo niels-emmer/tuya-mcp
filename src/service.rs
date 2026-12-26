@@ -27,13 +27,14 @@ Control Tuya devices on the local network. No Tuya cloud is contacted at runtime
    `add_device(id, local_key, name?, ip?, version?, kind?)`
 
    - `version` — the value `scan_network` reported (`3.3`, `3.4`, `3.5`), or omit for `auto`.
-   - `kind` — `auto` (default), `light`, `switch`, `cover`, `sensor`, `raw`.
+   - `kind` — `auto` (default), `light`, `lightbar`, `switch`, `cover`, `sensor`, `raw`.
    - The result reports `reachable` and the first state; if `reachable` is false, read `note`.
 3. `list_devices` — configured devices, connection state, last known reading.
 4. `get_state(device)` — fresh DP map plus a decoded reading.
 5. Control:
    - `set_power(device, on, channel?)` — lights (DP 20) and switches (DP 1, channel 1-6).
    - `set_light(device, on?, brightness? 0-100, color_temp? 0-100 warm→cool, hue? 0-360, saturation? 0-100)` — switches to white or colour mode as needed.
+   - `set_lightbar(device, segments=[{index, hue?, saturation?, value?, on?}])` — Battletron light bar only (kind `lightbar`): paint segments 1-20 via DP 61; switches the bar to colour mode first.
    - `set_cover(device, action: open|close|stop|position, position? 0-100)`.
    - `set_dp(device, dp, value)` / `set_dps(device, {dp: value, ...})` — raw DPs for anything else.
 
@@ -46,6 +47,12 @@ Control Tuya devices on the local network. No Tuya cloud is contacted at runtime
   saturation/value 0-1000, hex).
 - Switch/socket: DP 1..6 = channel on/off.
 - Cover: 1 control (open|close|stop), 2 position 0-100.
+- Battletron light bar (kind `lightbar`): the light layout above plus DP 61 =
+  one base64 13-byte payload per segment (1-20, hue degrees, S/V 0-1000,
+  `[00 01 00 14 MODE H H S S V V 81 SEG]`). DP 61 is ignored unless DP 21 is
+  `colour`; the bar does not report segment state back. `scan_network` marks a
+  known product key with `suggested_kind: "lightbar"`; otherwise pin it with
+  `update_device(kind="lightbar")`.
 
 `kind: auto` infers light/switch/cover from the reported DPs; set it explicitly with
 `update_device(kind=...)` when the guess is wrong.
@@ -94,6 +101,19 @@ pub struct UpdateParams<'a> {
     pub ip: Option<&'a str>,
     pub version: Option<&'a str>,
     pub kind: Option<&'a str>,
+}
+
+/// How long to wait for the bar to answer one DP write.
+const LIGHTBAR_ACK_WAIT: Duration = Duration::from_millis(400);
+
+/// One segment for `set_lightbar` (index 1–20, hue degrees, saturation/value %).
+#[derive(Debug, Clone, Copy)]
+pub struct LightbarSegmentSpec {
+    pub index: u8,
+    pub hue: u16,
+    pub saturation: u8,
+    pub value: u8,
+    pub on: bool,
 }
 
 /// Arguments for `set_light`.
@@ -204,11 +224,17 @@ impl DeviceService {
             .iter()
             .map(|d: &DiscoveredDevice| {
                 let cfg = configured.get(&d.id);
+                let suggested = d
+                    .product_key
+                    .as_deref()
+                    .and_then(dp::kind_for_product)
+                    .map(|k| k.as_str());
                 json!({
                     "id": d.id,
                     "ip": d.ip,
                     "version": d.version,
                     "product_key": d.product_key,
+                    "suggested_kind": suggested,
                     "configured": cfg.is_some(),
                     "name": cfg.map(|c| c.name.clone()),
                 })
@@ -386,7 +412,7 @@ impl DeviceService {
         let dev = self.device(reference)?;
         let kind = self.concrete_kind(&dev).await?;
         let dp_id = match kind {
-            DeviceKind::Light => ids::LIGHT_POWER.to_string(),
+            DeviceKind::Light | DeviceKind::Lightbar => ids::LIGHT_POWER.to_string(),
             DeviceKind::Cover => {
                 bail!(
                     "{} is a cover — use set_cover (open/close/stop/position)",
@@ -426,11 +452,13 @@ impl DeviceService {
 
     /// Light helper: one call to set on/off, white brightness, colour
     /// temperature, or an HSV colour. Switches DP 21 to `white` or `colour` as
-    /// needed and refuses combinations the device's layout does not have.
+    /// needed. Device layouts are only partially visible in a status snapshot
+    /// (a light reports DP 24 only once a colour is set), so there is no hard
+    /// capability check: an unconfirmed value is reported with a note instead.
     pub async fn set_light(&self, reference: &str, p: LightParams) -> Result<Value> {
         let dev = self.device(reference)?;
         let kind = self.concrete_kind(&dev).await?;
-        if kind != DeviceKind::Light {
+        if !matches!(kind, DeviceKind::Light | DeviceKind::Lightbar) {
             bail!(
                 "{} is not a light (kind: {}) — use set_dp for raw control or set kind with update_device",
                 dev.name,
@@ -478,7 +506,6 @@ impl DeviceService {
             let hue = p.hue.unwrap_or(0);
             let sat = dp::pct_to_dp(p.saturation.unwrap_or(100));
             let val = p.brightness.map(dp::pct_to_dp).unwrap_or(1000);
-            ensure_supported(&dev, &cached, &[ids::LIGHT_MODE, ids::LIGHT_COLOUR])?;
             dps.insert(ids::LIGHT_MODE.to_string(), json!("colour"));
             dps.insert(
                 ids::LIGHT_COLOUR.to_string(),
@@ -486,17 +513,14 @@ impl DeviceService {
             );
         } else if p.brightness.is_some() || p.color_temp.is_some() {
             mode = "white";
-            ensure_supported(&dev, &cached, &[ids::LIGHT_MODE])?;
             dps.insert(ids::LIGHT_MODE.to_string(), json!("white"));
             if let Some(b) = p.brightness {
-                ensure_supported(&dev, &cached, &[ids::LIGHT_BRIGHT])?;
                 dps.insert(
                     ids::LIGHT_BRIGHT.to_string(),
                     json!(dp::brightness_pct_to_dp(b)),
                 );
             }
             if let Some(t) = p.color_temp {
-                ensure_supported(&dev, &cached, &[ids::LIGHT_TEMP])?;
                 dps.insert(ids::LIGHT_TEMP.to_string(), json!(dp::pct_to_dp(t)));
             }
         } else {
@@ -523,10 +547,30 @@ impl DeviceService {
             "state": state,
         });
         if !outcome.confirmed {
-            out["note"] = json!(
-                "the device did not report these values back. Some devices accept a DP silently; \
-                 re-check with get_state."
-            );
+            let state_dps = outcome.state.as_ref().map(|s| &s.dps);
+            let missing: Vec<&str> = dps
+                .iter()
+                .filter(|(k, v)| state_dps.and_then(|m| m.get(*k)) != Some(*v))
+                .map(|(k, _)| k.as_str())
+                .collect();
+            let never_reported: Vec<&str> = missing
+                .iter()
+                .copied()
+                .filter(|k| {
+                    cached
+                        .as_ref()
+                        .is_some_and(|c| !c.is_empty() && !c.contains_key(*k))
+                })
+                .collect();
+            let mut note = format!("the device did not report DP {} back", missing.join(", "));
+            if !never_reported.is_empty() {
+                note.push_str(&format!(
+                    "; it has not reported DP {} before, so it may not support that feature",
+                    never_reported.join(", ")
+                ));
+            }
+            note.push_str(". Some devices accept a DP silently — re-check with get_state.");
+            out["note"] = json!(note);
         }
         Ok(out)
     }
@@ -581,6 +625,111 @@ impl DeviceService {
             "confirmed": outcome.confirmed,
             "state": state,
         }))
+    }
+
+    /// Light bar helper: paint one or more of the 20 segments (DP 61) on a
+    /// Battletron Gaming Light Bar. Switches the bar to `colour` mode first —
+    /// the device silently discards DP 61 otherwise — then fires one DP 61
+    /// write per segment. The bar does not report segment state, so `acked`
+    /// counts device replies to the writes, not a readback.
+    pub async fn set_lightbar(
+        &self,
+        reference: &str,
+        segments: &[LightbarSegmentSpec],
+    ) -> Result<Value> {
+        let dev = self.device(reference)?;
+        let kind = self.concrete_kind(&dev).await?;
+        if kind != DeviceKind::Lightbar {
+            bail!(
+                "{} is not a lightbar (kind: {}). If it is a Battletron Gaming Light Bar, pin \
+                 the kind with update_device(kind=\"lightbar\"); a plain light works with set_light.",
+                dev.name,
+                kind.as_str()
+            );
+        }
+        if segments.is_empty() {
+            bail!("segments must contain at least one segment (1-20)");
+        }
+        if segments.len() > 20 {
+            bail!("at most 20 segments per call");
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut payloads: Vec<(u8, String)> = Vec::with_capacity(segments.len());
+        for seg in segments {
+            if !seen.insert(seg.index) {
+                bail!("segment index {} appears twice", seg.index);
+            }
+            // An "off" segment carries zeros, like the reference payloads.
+            let payload = if seg.on {
+                dp::lightbar_segment_payload(seg.index, seg.hue, seg.saturation, seg.value, true)
+            } else {
+                dp::lightbar_segment_payload(seg.index, 0, 0, 0, false)
+            }
+            .map_err(|e| anyhow!("segment {}: {e}", seg.index))?;
+            payloads.push((seg.index, payload));
+        }
+
+        // DP 61 is ignored unless the bar is in 'colour' mode.
+        let mut mode = Map::new();
+        mode.insert(ids::LIGHT_MODE.to_string(), json!("colour"));
+        self.fire_lightbar_write(&dev, mode).await?;
+
+        let mut acked = 0usize;
+        for (_, payload) in &payloads {
+            let mut dps = Map::new();
+            dps.insert(ids::LIGHTBAR_SEGMENT.to_string(), json!(payload));
+            if self.fire_lightbar_write(&dev, dps).await? {
+                acked += 1;
+            }
+        }
+
+        let sent: Vec<Value> = segments
+            .iter()
+            .map(|s| {
+                json!({
+                    "index": s.index,
+                    "on": s.on,
+                    "hue": s.hue,
+                    "saturation": s.saturation,
+                    "value": s.value,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "device": dev.id,
+            "kind": kind.as_str(),
+            "mode": "colour",
+            "segments": sent,
+            "sent": payloads.len(),
+            "acked": acked,
+            "note": "the lightbar does not report DP 61 in its status; acked counts device replies to each write, not a readback",
+        }))
+    }
+
+    /// One DP write for the light bar: on a link error, wait for the reconnect
+    /// and retry once (a device can drop the link when another LAN client
+    /// connects — the lightbar-monitor shares this bar).
+    async fn fire_lightbar_write(&self, dev: &Device, dps: Map<String, Value>) -> Result<bool> {
+        match self
+            .backend
+            .fire_dps(dev, dps.clone(), LIGHTBAR_ACK_WAIT)
+            .await
+        {
+            Ok(acked) => Ok(acked),
+            Err(_) => {
+                let _ = self.backend.ensure(dev).await;
+                self.backend
+                    .fire_dps(dev, dps, LIGHTBAR_ACK_WAIT)
+                    .await
+                    .map_err(|e| {
+                        anyhow!(
+                            "could not reach {}: {}",
+                            dev.name,
+                            sanitize_text(&e.to_string())
+                        )
+                    })
+            }
+        }
     }
 
     /// Link state, cached reading and what discovery currently sees.
@@ -702,32 +851,6 @@ fn validate_dps(dps: &Map<String, Value>) -> Result<()> {
         }
         if v.is_null() {
             bail!("DP {k}: null is not a valid value");
-        }
-    }
-    Ok(())
-}
-
-/// For the typed light helpers: when we have a recent state and it does not
-/// contain a DP the helper is about to write, the device probably does not
-/// have that capability — fail with a clear message instead of sending a
-/// silently ignored DP.
-fn ensure_supported(
-    dev: &Device,
-    cached: &Option<Map<String, Value>>,
-    needed: &[&str],
-) -> Result<()> {
-    if let Some(dps) = cached {
-        if dps.is_empty() {
-            return Ok(());
-        }
-        for n in needed {
-            if !dps.contains_key(*n) {
-                bail!(
-                    "{} reports no DP {n} — it does not look like it supports that light feature. \
-                     Use set_dp for raw control if you know the device's DP map.",
-                    dev.name
-                );
-            }
         }
     }
     Ok(())

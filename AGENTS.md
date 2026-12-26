@@ -31,8 +31,13 @@ cargo build --release                        # target/release/tuya-mcp
 - **Typed arguments**: a wrong JSON type is an error naming the field. Never silently
   ignore or coerce.
 - **DP logic is pure** in `src/dp.rs` — keep I/O out of it; add unit tests there.
-- **Helpers refuse what the device cannot do**: `ensure_supported` checks the last
-  reported DPs before writing a light feature. Keep that guard.
+- **Capability checks are soft**: a light only reports its active DPs (DP 24 appears
+  once a colour is set), so `set_light` does not refuse on a snapshot — it reports
+  `confirmed: false` with a note naming the DPs the device did not report back and
+  whether it has ever reported them. Do not reintroduce a hard snapshot guard.
+- **The lightbar (DP 61) lives behind `kind: lightbar`** (`dp::lightbar_segment_payload`,
+  `service::set_lightbar`): 13-byte base64 payload per segment, DP 21 must be `colour`
+  first, no readback. `scan_network` suggests the kind from the product key.
 - **Confirmation is reported, not assumed**: `set_dps` returns `confirmed` from what
   the device echoed; never turn a quiet device into a hard failure.
 - **Docs are part of done**: a change that alters a fact in `README.md` or `docs/`

@@ -3,7 +3,7 @@
 
 use crate::audit;
 use crate::auth::Auth;
-use crate::service::{AddParams, DeviceService, LightParams, UpdateParams};
+use crate::service::{AddParams, DeviceService, LightParams, LightbarSegmentSpec, UpdateParams};
 use rmcp::model::*;
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler};
@@ -148,7 +148,7 @@ impl ServerHandler for TuyaServer {
     ) -> Result<ListToolsResult, ErrorData> {
         let version_desc =
             "Protocol version: 3.1, 3.2, 3.3, 3.4, 3.5, or auto (discovery resolves it)";
-        let kind_desc = "Device kind: auto (infer), light, switch, cover, sensor, raw";
+        let kind_desc = "Device kind: auto (infer), light, lightbar (Battletron light bar, DP 61 segments), switch, cover, sensor, raw";
         let tools = vec![
             tool(
                 "help",
@@ -182,7 +182,7 @@ impl ServerHandler for TuyaServer {
                         "name": { "type": "string", "description": "Friendly name (defaults to the id)" },
                         "ip": { "type": "string", "description": "LAN IPv4 address; omit to resolve via discovery" },
                         "version": { "type": "string", "enum": ["auto", "3.1", "3.2", "3.3", "3.4", "3.5"], "description": version_desc },
-                        "kind": { "type": "string", "enum": ["auto", "light", "switch", "cover", "sensor", "raw"], "description": kind_desc }
+                        "kind": { "type": "string", "enum": ["auto", "light", "lightbar", "switch", "cover", "sensor", "raw"], "description": kind_desc }
                     }),
                     &["id", "local_key"],
                 ),
@@ -196,7 +196,7 @@ impl ServerHandler for TuyaServer {
                         "name": { "type": "string" },
                         "ip": { "type": "string" },
                         "version": { "type": "string", "enum": ["auto", "3.1", "3.2", "3.3", "3.4", "3.5"], "description": version_desc },
-                        "kind": { "type": "string", "enum": ["auto", "light", "switch", "cover", "sensor", "raw"], "description": kind_desc },
+                        "kind": { "type": "string", "enum": ["auto", "light", "lightbar", "switch", "cover", "sensor", "raw"], "description": kind_desc },
                         "local_key": { "type": "string", "description": "New 16-character local key" }
                     }),
                     &["device"],
@@ -267,6 +267,36 @@ impl ServerHandler for TuyaServer {
                         "saturation": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Percent (default 100 with hue)" }
                     }),
                     &["device"],
+                ),
+            ),
+            tool(
+                "set_lightbar",
+                "Battletron Gaming Light Bar helper (kind lightbar): paint one or more of the 20 segments with an \
+                 HSV colour, or turn them off. Switches the bar to colour mode first (the device ignores DP 61 otherwise). \
+                 The bar does not report segment state back — acked counts device replies to the writes.",
+                schema(
+                    json!({
+                        "device": { "type": "string", "description": DEVICE_ARG },
+                        "segments": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 20,
+                            "description": "Segments to set, index 1-20 left to right",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "index": { "type": "integer", "minimum": 1, "maximum": 20 },
+                                    "hue": { "type": "integer", "minimum": 0, "maximum": 360, "description": "Degrees (default 0)" },
+                                    "saturation": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Percent (default 100)" },
+                                    "value": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Percent (default 100)" },
+                                    "on": { "type": "boolean", "description": "false = segment off (default true)" }
+                                },
+                                "required": ["index"],
+                                "additionalProperties": false
+                            }
+                        }
+                    }),
+                    &["device", "segments"],
                 ),
             ),
             tool(
@@ -513,6 +543,14 @@ impl TuyaServer {
                     .await
                     .map_err(|e| format!("{e}"))
             }
+            "set_lightbar" => {
+                let device = req_str(args, "device")?;
+                let segments = parse_lightbar_segments(args)?;
+                self.svc
+                    .set_lightbar(device, &segments)
+                    .await
+                    .map_err(|e| format!("{e}"))
+            }
             "set_cover" => {
                 let device = req_str(args, "device")?;
                 let action = req_str(args, "action")?;
@@ -550,6 +588,68 @@ fn dp_arg(args: &Map<String, Value>) -> Result<String, String> {
         }
         Some(_) => Err("dp must be an integer or numeric string".into()),
         None => Err("missing required argument: dp".into()),
+    }
+}
+
+/// Parse and type-check the `segments` array for `set_lightbar`. Ranges are
+/// checked by `dp::lightbar_segment_payload` in the service.
+fn parse_lightbar_segments(args: &Map<String, Value>) -> Result<Vec<LightbarSegmentSpec>, String> {
+    let arr = match args.get("segments") {
+        Some(Value::Array(a)) => a,
+        Some(_) => {
+            return Err(
+                "segments must be an array of {index, hue?, saturation?, value?, on?}".into(),
+            );
+        }
+        None => return Err("missing required argument: segments".into()),
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("segments[{i}] must be an object"))?;
+        let index = match obj.get("index") {
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| format!("segments[{i}].index must be an integer 1-20"))?,
+            Some(_) => return Err(format!("segments[{i}].index must be an integer 1-20")),
+            None => return Err(format!("segments[{i}].index is required (1-20)")),
+        };
+        let hue = match obj.get("hue") {
+            None | Some(Value::Null) => 0u16,
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| format!("segments[{i}].hue must be an integer 0-360"))?,
+            Some(_) => return Err(format!("segments[{i}].hue must be an integer 0-360")),
+        };
+        let saturation = segment_pct(obj, "saturation", i, 100)?;
+        let value = segment_pct(obj, "value", i, 100)?;
+        let on = match obj.get("on") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("segments[{i}].on must be a boolean")),
+        };
+        out.push(LightbarSegmentSpec {
+            index,
+            hue,
+            saturation,
+            value,
+            on,
+        });
+    }
+    Ok(out)
+}
+
+fn segment_pct(obj: &Map<String, Value>, key: &str, i: usize, default: u8) -> Result<u8, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| format!("segments[{i}].{key} must be an integer 0-100")),
+        Some(_) => Err(format!("segments[{i}].{key} must be an integer 0-100")),
     }
 }
 
@@ -616,6 +716,16 @@ fn audit_target_detail(name: &str, args: &Map<String, Value>) -> (Option<String>
             device,
             fields(&["on", "brightness", "color_temp", "hue", "saturation"]),
         ),
+        "set_lightbar" => {
+            let idx = args.get("segments").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(|s| s.get("index").and_then(|v| v.as_u64()))
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            });
+            (device, idx.map(|i| format!("segments={i}")))
+        }
         "set_cover" => {
             let mut detail = Vec::new();
             if let Some(a) = args.get("action").and_then(Value::as_str) {

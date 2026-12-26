@@ -13,6 +13,7 @@ compatible with this project's MIT license. The full transitive tree is pinned i
 | [`rusqlite`](https://crates.io/crates/rusqlite) | 0.44 (bundled) | MIT | SQLite bindings; bundles SQLite (public domain) | community |
 | [`serde`](https://crates.io/crates/serde) / [`serde_json`](https://crates.io/crates/serde_json) | 1 | MIT OR Apache-2.0 | JSON | dtolnay |
 | [`sha2`](https://crates.io/crates/sha2) | 0.11 | MIT OR Apache-2.0 | SHA-256 for constant-time token compare and link fingerprints | RustCrypto |
+| [`base64`](https://crates.io/crates/base64) | 0.23 | MIT OR Apache-2.0 | Encodes the light bar's DP 61 segment payload | RustCrypto-adjacent, widely used |
 | [`chrono`](https://crates.io/crates/chrono) | 0.4 | MIT OR Apache-2.0 | RFC3339 timestamps | chronotope |
 | [`tower`](https://crates.io/crates/tower) / [`tower-http`](https://crates.io/crates/tower-http) | 0.5 / 0.7 | MIT | middleware (body limit) | tokio-rs |
 | [`tracing`](https://crates.io/crates/tracing) / [`tracing-subscriber`](https://crates.io/crates/tracing-subscriber) | 0.1 / 0.3 | MIT | structured logging | tokio-rs |
