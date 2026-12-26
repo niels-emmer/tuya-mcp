@@ -1,0 +1,31 @@
+services:
+  tuya-mcp:
+    build: .
+    image: tuya-mcp:latest
+    container_name: tuya-mcp
+    restart: unless-stopped
+    # Host networking is required for LAN discovery: Tuya devices answer UDP
+    # broadcast probes on 6666/6667/7000, which a bridge network cannot deliver.
+    # It also lets the container reach devices on the LAN directly. BIND_ADDR
+    # keeps the MCP port on the LAN interface only.
+    network_mode: host
+    environment:
+      BIND_ADDR: "${LAN_IP:?set LAN_IP in .env to the host's LAN address}:${MCP_PORT:-8090}"
+      DB_PATH: /data/tuya.db
+      TUYA_MCP_TOKEN: "${TUYA_MCP_TOKEN:?set TUYA_MCP_TOKEN in .env (openssl rand -hex 32)}"
+      # Comma-separated Host header allow-list. Empty = built-in default
+      # (LAN_IP:MCP_PORT, localhost, 127.0.0.1, host.docker.internal). "*" = any.
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      STATE_TIMEOUT_MS: "${STATE_TIMEOUT_MS:-2000}"
+      SCAN_TIMEOUT_SECS: "${SCAN_TIMEOUT_SECS:-5}"
+    volumes:
+      - tuya-data:/data
+    healthcheck:
+      test: ["CMD", "/app/tuya-mcp", "health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  tuya-data:
